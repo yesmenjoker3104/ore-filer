@@ -73,7 +73,7 @@ ACTION_DESCRIPTIONS: dict[str, str] = {
     "undo":             "元に戻す（Undo）",
     "rename":           "名前の変更",
     "bulk_rename":      "一括リネーム（選択項目）",
-    "convert_images":   "画像形式を変換",
+    "convert_images":   "画像・PDF形式を変換",
     "history":          "フォルダ履歴",
     "bookmark":         "ブックマーク（カレント）",
     "bookmark_all":     "ブックマーク（全体）",

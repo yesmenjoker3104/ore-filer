@@ -26,7 +26,9 @@ from ore_filer.services.file_operations import (
 )
 from ore_filer.services.image_operations import (
 	CONVERSION_FORMATS,
+	ConversionTask,
 	convert_images,
+	plan_image_conversions,
 )
 from ore_filer.services.undo import UndoEntry, UndoRecord
 
@@ -401,21 +403,26 @@ class MainWindowFileOpsMixin:
 
 
 	def convert_selected_images(self) -> None:
-		"""選択した画像を指定形式へ変換する。元画像は残す。"""
+		"""選択した画像・PDFを指定形式へ変換する。元ファイルは残す。"""
 		paths = self.active_pane.selected_paths()
-		from ore_filer.gui.dialogs.viewers import IMAGE_EXTENSIONS
-		sources = [path for path in paths if path.is_file() and path.suffix.casefold() in IMAGE_EXTENSIONS]
+		from ore_filer.gui.dialogs.viewers import IMAGE_EXTENSIONS, PDF_EXTENSIONS
+		convertible_extensions = IMAGE_EXTENSIONS | PDF_EXTENSIONS
+		sources = [
+			path
+			for path in paths
+			if path.is_file() and path.suffix.casefold() in convertible_extensions
+		]
 		if not sources:
 			QMessageBox.information(
 				self,
-				"画像変換",
-				"変換する画像を選択してください。",
+				"画像・PDF変換",
+				"変換する画像またはPDFを選択してください。",
 			)
 			return
 
 		output_format, ok = QInputDialog.getItem(
 			self,
-			"画像形式の変更",
+			"画像・PDF形式の変更",
 			"変換後の形式を選択してください（複数選択時はすべて同じ形式）:",
 			list(CONVERSION_FORMATS),
 			0,
@@ -433,23 +440,32 @@ class MainWindowFileOpsMixin:
 			pairs.append((source, destination))
 		if not confirm_list(
 			self,
-			"画像形式の変更",
-			f"次の画像を同じフォルダへ {output_format} として保存しますか？\n元の画像は残ります。",
+			"画像・PDF形式の変更",
+			f"次のファイルを同じフォルダへ {output_format} として保存しますか？\n"
+			"複数ページのPDFはページごとに保存され、元ファイルは残ります。",
 			[path.name for path in sources],
 		):
 			return
 
-		resolved = self._resolve_conflicts(pairs)
+		try:
+			tasks = plan_image_conversions(pairs)
+		except ValueError as error:
+			QMessageBox.critical(self, "画像・PDF変換", str(error))
+			return
+
+		resolved = self._resolve_conversion_conflicts(tasks)
 		if resolved is None:
 			return
 		if not resolved:
-			self.statusBar().showMessage("変換する画像がありません（すべてスキップ）", 3000)
+			self.statusBar().showMessage("変換するファイルがありません（すべてスキップ）", 3000)
 			return
 
 		undo_record = UndoRecord(
 			kind="create",
 			label=f"{len(resolved)}件を{output_format}へ変換",
-			entries=[UndoEntry(current=dst, original=None) for _, dst in resolved],
+			entries=[
+				UndoEntry(current=task.destination, original=None) for task in resolved
+			],
 		)
 		self._start_file_operation(
 			lambda cb, p=resolved, f=output_format: convert_images(
@@ -460,6 +476,48 @@ class MainWindowFileOpsMixin:
 			total=len(resolved),
 			on_done=lambda _rec=undo_record: self._undo_stack.push(_rec),
 		)
+
+
+	def _resolve_conversion_conflicts(
+		self,
+		tasks: list[ConversionTask],
+	) -> list[ConversionTask] | None:
+		resolved: list[ConversionTask] = []
+		apply_all_action: str | None = None
+
+		for task in tasks:
+			if not task.destination.exists():
+				resolved.append(task)
+				continue
+
+			if apply_all_action is not None:
+				action = apply_all_action
+			else:
+				dialog = ConflictDialog(task.source, task.destination, self)
+				if dialog.exec() != QDialog.DialogCode.Accepted:
+					return None
+				action = dialog.chosen_action()
+				if dialog.apply_to_all():
+					apply_all_action = action
+
+			if action == "overwrite":
+				resolved.append(task)
+			elif action == "rename":
+				resolved.append(
+					ConversionTask(
+						task.source,
+						unique_path(task.destination),
+						task.page_index,
+					)
+				)
+			elif action == "newer":
+				try:
+					if task.source.stat().st_mtime > task.destination.stat().st_mtime:
+						resolved.append(task)
+				except OSError:
+					resolved.append(task)
+
+		return resolved
 
 
 	def _start_file_operation(

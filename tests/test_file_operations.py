@@ -15,6 +15,18 @@ _app = QApplication.instance() or QApplication([])
 
 
 class ImageConversionTests(unittest.TestCase):
+    def _make_pdf(self, path: Path, *, pages: int = 1) -> None:
+        from PySide6.QtGui import QPainter, QPdfWriter
+
+        writer = QPdfWriter(str(path))
+        painter = QPainter(writer)
+        for page in range(pages):
+            painter.drawText(100, 100, f"Page {page + 1}")
+            if page < pages - 1:
+                writer.newPage()
+        painter.end()
+        del writer
+
     def _make_heic(self, path: Path) -> None:
         from PIL import Image
         from pillow_heif import from_pillow
@@ -72,6 +84,49 @@ class ImageConversionTests(unittest.TestCase):
 
             with Image.open(destination) as image:
                 self.assertEqual(image.format, "WEBP")
+
+    def test_converts_single_page_pdf_to_jpeg(self) -> None:
+        from PIL import Image
+
+        from ore_filer.services.image_operations import convert_images
+
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "document.pdf"
+            destination = source.with_suffix(".jpg")
+            self._make_pdf(source)
+
+            created = convert_images([(source, destination)], output_format="JPG")
+
+            self.assertEqual(created, [destination])
+            self.assertTrue(source.exists())
+            with Image.open(destination) as image:
+                self.assertEqual(image.format, "JPEG")
+                self.assertGreater(image.width, 1000)
+
+    def test_converts_each_pdf_page_and_reports_progress(self) -> None:
+        from PIL import Image
+
+        from ore_filer.services.image_operations import convert_images
+
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "document.pdf"
+            self._make_pdf(source, pages=2)
+            progress: list[tuple[int, int]] = []
+
+            created = convert_images(
+                [(source, source.with_suffix(".png"))],
+                output_format="PNG",
+                progress_cb=lambda done, total: progress.append((done, total)),
+            )
+
+            self.assertEqual(
+                created,
+                [Path(tmp) / "document-001.png", Path(tmp) / "document-002.png"],
+            )
+            self.assertEqual(progress, [(1, 2), (2, 2)])
+            for output in created:
+                with Image.open(output) as image:
+                    self.assertEqual(image.format, "PNG")
 
     def test_rejects_wrong_destination_extension(self) -> None:
         from ore_filer.services.image_operations import convert_images
